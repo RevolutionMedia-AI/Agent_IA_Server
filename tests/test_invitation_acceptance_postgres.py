@@ -46,9 +46,9 @@ def invitation_db(monkeypatch):
         with conn.cursor() as cur:
             cur.execute("CREATE TABLE users (id text primary key, name text not null, email text unique not null, password text not null, role text not null)")
             cur.execute("CREATE TABLE auth_sessions (token text primary key, user_id text references users(id), email text, expires_at timestamptz)")
-            migration = Path(__file__).resolve().parents[1] / "db/migrations/031_organizations_invitations.sql"
+            migration = Path(__file__).resolve().parents[1] / "db/migrations/034_organizations_invitations.sql"
             cur.execute(migration.read_text(encoding="utf-8"))
-            migration = Path(__file__).resolve().parents[1] / "db/migrations/032_organization_legacy_owners.sql"
+            migration = Path(__file__).resolve().parents[1] / "db/migrations/035_organization_legacy_owners.sql"
             cur.execute(migration.read_text(encoding="utf-8"))
             cur.execute("INSERT INTO users VALUES ('inviter', 'Admin', 'admin@revolutionmedia.ai', 'x', 'admin')")
     yield connection
@@ -95,7 +95,7 @@ def test_external_invitations_create_separate_organizations(invitation_db):
 
 
 def test_legacy_accounts_remain_separate_after_reapplying_migration(invitation_db):
-    migration = Path(__file__).resolve().parents[1] / "db/migrations/032_organization_legacy_owners.sql"
+    migration = Path(__file__).resolve().parents[1] / "db/migrations/035_organization_legacy_owners.sql"
     with invitation_db() as conn:
         with conn.cursor() as cur:
             cur.execute("INSERT INTO users VALUES ('another', 'Another', 'other@revolutionmedia.ai', 'x', 'user')")
