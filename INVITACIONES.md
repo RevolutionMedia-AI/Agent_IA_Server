@@ -1,0 +1,24 @@
+# Invitaciones de equipo
+
+Las invitaciones requieren PostgreSQL y las migraciones `031` y `032`. El arranque existente aplica las migraciones. La migración `032` conserva cada cuenta anterior en su propia organización: no combina cuentas por dominio. El propietario de los datos existentes se usa como identificador de recursos durante la transición.
+
+## Variables del backend
+
+- `DATABASE_URL`: conexión a PostgreSQL.
+- `FRONTEND_ORIGIN`: origen HTTPS público del frontend, por ejemplo `https://app.example.com`, sin ruta.
+- `RESEND_API_KEY`: clave privada de Resend.
+- `RESEND_FROM`: remitente autorizado en Resend, por ejemplo `VoiceMedia <invitaciones@example.com>`.
+- `ADMIN_USER_IDS`: identificadores de usuarios autorizados a crear invitaciones, separados por comas. Para invitar, el usuario debe ser además propietario de una organización y tener correo `@revolutionmedia.ai`.
+
+El botón Invite aparece para los usuarios que cumplen esas condiciones. El servidor valida nuevamente los permisos. La invitación dura 24 horas y su token se guarda como hash. La aceptación requiere una acción explícita y una contraseña de al menos 12 caracteres; el token solo se consume si la transacción completa tiene éxito.
+
+## Roles
+
+| Rol | Agentes | Llamadas y telefonía | Integraciones | Invitaciones |
+| --- | --- | --- | --- | --- |
+| Owner | Lectura y cambios | Lectura y cambios | Lectura y cambios | Solo si también está autorizado en `ADMIN_USER_IDS` y pertenece al dominio interno |
+| Manager | Lectura y cambios | Lectura y cambios | Lectura y cambios | No |
+| QA Lead | Lectura | Lectura | Lectura | No |
+| Operator | Lectura | Lectura | Sin acceso | No |
+
+Los usuarios externos reciben una organización nueva y el rol Owner. Los usuarios internos se unen a la organización del administrador que los invita. Las cuentas existentes del dominio interno no se fusionan automáticamente; la organización seleccionada es la del administrador autorizado que envía la invitación.

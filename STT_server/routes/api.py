@@ -159,7 +159,7 @@ def invalidate_user_sessions(user_id: str) -> None:
             _session_cache.pop(tok, None)
 
 
-def require_auth(authorization: str = Header(None)) -> dict:
+def require_auth(request: Request, authorization: str = Header(None)) -> dict:
     """Resolve Bearer token; raise 401 on failure.
 
     ponytail: usa la misma shim que /auth/login y /me. Antes leia
@@ -174,7 +174,34 @@ def require_auth(authorization: str = Header(None)) -> dict:
     asi require_auth queda consistente con el resto del flow.
     """
     entry = resolve_bearer(authorization, raise_on_missing=True)
+    from STT_server.services.organization_access import resource_permission
+    permission = resource_permission(request.url.path, request.method)
+    if permission and is_postgres():
+        entry = organization_scoped_auth(entry, permission)
+        # Several voice/session endpoints read the owner from request.state.
+        request.state.user = dict(entry)
     return entry  # type: ignore[return-value]
+
+
+def organization_scoped_auth(auth: dict, permission: str) -> dict:
+    """Authorize a member and select the organization's legacy data owner.
+
+    Principal identity must remain available for administrative checks; only
+    resource queries should use the substituted user_id. Route handlers must
+    opt in explicitly according to their operation.
+    """
+    from STT_server.services.organization_access import (
+        OrganizationAccessError, OrganizationPermissionError,
+        require_permission, resolve_organization_access,
+    )
+    try:
+        access = resolve_organization_access(auth["user_id"])
+        require_permission(access, permission)
+    except (OrganizationAccessError, OrganizationPermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {**auth, "principal_user_id": access.principal_id,
+            "user_id": access.resource_owner_id,
+            "organization_id": access.organization_id, "organization_role": access.role}
 
 
 # ponyy: the OAuth start endpoint is the one route that needs to
@@ -214,7 +241,7 @@ def require_admin(auth: dict = Depends(require_auth)) -> dict:
     truth. If we ever add a real role system, this dep is the
     one place to swap.
     """
-    if auth.get("user_id") not in _ADMIN_USER_IDS:
+    if auth.get("principal_user_id", auth.get("user_id")) not in _ADMIN_USER_IDS:
         raise HTTPException(
             status_code=403,
             detail="admin only (set ADMIN_USER_IDS to grant access)",
@@ -367,8 +394,8 @@ def resolve_bearer(authorization, *, raise_on_missing: bool = False):
     if datetime.now(timezone.utc) > expires_at:
         # Best-effort delete; on Postgres the JSON fallback is a no-op.
         try:
-            sessions.pop(token, None)
-            save_sessions(sessions)
+            from STT_server.routes.auth import _delete_session
+            _delete_session(token)
         except Exception:
             pass
         if raise_on_missing:
@@ -3268,15 +3295,30 @@ def update_settings(data: SettingsUpdate, auth: dict = Depends(require_auth)):
 
 @api_router.put("/settings/password")
 def change_password(data: PasswordChange, auth: dict = Depends(require_auth)):
+    from STT_server.routes.auth import verify_password
+    if len(data.new_password) < 8:
+        raise HTTPException(status_code=400, detail="New password too short")
+    if is_postgres():
+        from STT_server.db import get_conn
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT password FROM users WHERE id = %s FOR UPDATE", (auth["user_id"],))
+                user = cur.fetchone()
+                if not user:
+                    raise HTTPException(status_code=404, detail="User not found")
+                if not verify_password(data.current_password, user["password"]):
+                    raise HTTPException(status_code=401, detail="Current password incorrect")
+                cur.execute("UPDATE users SET password = %s, updated_at = NOW() WHERE id = %s", (_hash_password(data.new_password), auth["user_id"]))
+                cur.execute("DELETE FROM auth_sessions WHERE user_id = %s", (auth["user_id"],))
+        invalidate_user_sessions(auth["user_id"])
+        return {"success": True, "message": "Password updated. Please log in again."}
     with _data_lock():
         users = _load(USERS_FILE, [])
         user = _get_user(auth["user_id"])
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        if _hash_password(data.current_password) != user["password"]:
+        if not verify_password(data.current_password, user["password"]):
             raise HTTPException(status_code=401, detail="Current password incorrect")
-        if len(data.new_password) < 8:
-            raise HTTPException(status_code=400, detail="New password too short")
         user["password"] = _hash_password(data.new_password)
         user["updated_at"] = _now_iso()
         _save(USERS_FILE, users)
@@ -4984,6 +5026,8 @@ def oauth_start_endpoint(
             status_code=401,
             detail="Not authenticated (Bearer header or ?token= required)",
         )
+    if is_postgres():
+        auth = organization_scoped_auth(auth, "integrations:write")
     integ = db_get_integration(integration_id, auth["user_id"])
     if not integ:
         raise HTTPException(status_code=404, detail="Integration not found")

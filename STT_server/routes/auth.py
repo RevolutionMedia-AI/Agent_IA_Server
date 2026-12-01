@@ -28,6 +28,27 @@ from STT_server.db_users import (
     load_sessions,
     save_sessions,
 )
+from STT_server.db import is_postgres
+from STT_server.db_users import insert_session_db, delete_session_db
+
+
+def _store_session(token, session):
+    if is_postgres():
+        insert_session_db(token, session)
+    else:
+        sessions = load_sessions()
+        sessions[token] = session
+        save_sessions(sessions)
+
+
+def _delete_session(token):
+    if is_postgres():
+        delete_session_db(token)
+    else:
+        sessions = load_sessions()
+        if token in sessions:
+            del sessions[token]
+            save_sessions(sessions)
 
 router = APIRouter(prefix="/auth", tags=["Autenticación"])
 
@@ -220,7 +241,7 @@ async def register(user: UserCreate):
     
     # Verificar si el email ya existe
     for u in users:
-        if u.get('email') == user.email:
+        if (u.get('email') or '').strip().lower() == user.email.strip().lower():
             raise HTTPException(
                 status_code=400,
                 detail="El email ya está registrado"
@@ -236,19 +257,26 @@ async def register(user: UserCreate):
         "created_at": datetime.now().isoformat(),
     }
     
-    users.append(new_user)
-    save_users(users)
+    if is_postgres():
+        from STT_server.services.organization_access import create_personal_account
+        new_user["email"] = new_user["email"].strip().lower()
+        try:
+            create_personal_account(new_user)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="El email ya está registrado") from exc
+    else:
+        users.append(new_user)
+        save_users(users)
     
     # Generar token
     token = generate_token()
-    sessions = load_sessions()
-    sessions[token] = {
+    session = {
         "user_id": new_user["id"],
         "email": new_user["email"],
         "created_at": datetime.now().isoformat(),
         "expires_at": (datetime.now() + timedelta(days=7)).isoformat(),
     }
-    save_sessions(sessions)
+    _store_session(token, session)
     
     return TokenResponse(
         access_token=token,
@@ -265,16 +293,11 @@ async def login(user: UserLogin):
     import logging
     log = logging.getLogger("stt_server.auth")
     users = load_users()
-    log.warning("[auth] login attempt: email=%r user_count=%d", user.email, len(users))
-    if users:
-        # ponytail: log the first user's email so we can tell whether
-        # 'no match' is 'no user in DB' or 'wrong email'.
-        log.warning("[auth] first user in DB: email=%r", users[0].get('email'))
 
     # Buscar usuario
     found_user = None
     for u in users:
-        if u.get('email') == user.email:
+        if (u.get('email') or '').strip().lower() == user.email.strip().lower():
             found_user = u
             break
 
@@ -285,15 +308,7 @@ async def login(user: UserLogin):
             detail="Credenciales inválidas"
         )
 
-    # Verificar contraseña. Logueamos explicitamente los hashes
-    # en juego para descartar silenciar el caso 'same hash different
-    # encoding' que ya nos mordio antes.
-    incoming_hash = hash_password(user.password)
     stored_hash = found_user.get('password', '') or ''
-    log.warning("[auth] pw compare: incoming=%r len=%d  stored=%r len=%d  match=%s",
-                incoming_hash, len(incoming_hash),
-                stored_hash, len(stored_hash),
-                verify_password(user.password, stored_hash))
     if not verify_password(user.password, stored_hash):
         log.warning("[auth] WRONG PASSWORD for %r", user.email)
         raise HTTPException(
@@ -311,14 +326,13 @@ async def login(user: UserLogin):
     
     # Generar token
     token = generate_token()
-    sessions = load_sessions()
-    sessions[token] = {
+    session = {
         "user_id": found_user["id"],
         "email": found_user["email"],
         "created_at": datetime.now().isoformat(),
         "expires_at": (datetime.now() + timedelta(days=7)).isoformat(),
     }
-    save_sessions(sessions)
+    _store_session(token, session)
     
     return TokenResponse(
         access_token=token,
@@ -367,8 +381,7 @@ async def get_me(authorization: str = Header(None)):
     # naive <-> aware y romper el login cada vez que se cambiaba de
     # backend. is_expires() normaliza ambos.
     if is_expired(session_data.get('expires_at')):
-        del sessions[token]
-        save_sessions(sessions)
+        _delete_session(token)
         log.warning("/me: token EXPIRED. expires_at=%r", session_data.get('expires_at'))
         raise HTTPException(
             status_code=401,
@@ -406,11 +419,7 @@ async def logout(authorization: str = Header(None)):
     else:
         token = authorization
     
-    sessions = load_sessions()
-    
-    if token in sessions:
-        del sessions[token]
-        save_sessions(sessions)
+    _delete_session(token)
     
     return {"message": "Sesión cerrada", "success": True}
 

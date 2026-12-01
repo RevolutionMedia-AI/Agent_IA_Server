@@ -215,6 +215,24 @@ def save_sessions_db(sessions: dict) -> None:
                 )
 
 
+def insert_session_db(token: str, session: dict) -> None:
+    """Create one session without replacing other users' sessions."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO auth_sessions (token, user_id, email, created_at, expires_at) VALUES (%s, %s, %s, %s, %s)",
+                (token, session["user_id"], session["email"],
+                 _parse_iso(session["created_at"]), _parse_iso(session["expires_at"])),
+            )
+
+
+def delete_session_db(token: str) -> None:
+    """Revoke one session without rewriting the session table."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM auth_sessions WHERE token = %s", (token,))
+
+
 def _parse_iso(s):
     """Parse an ISO-8601 string into a datetime, or return None on garbage."""
     if not s:

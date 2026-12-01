@@ -2825,6 +2825,9 @@ async def root() -> dict:
 # ── Incluir routers ─────────────────────────────────────────────────────────
 app.include_router(auth_router)
 app.include_router(api_router)
+from STT_server.routes.invitations import team_router, accept_router
+app.include_router(team_router)
+app.include_router(accept_router)
 
 
 if __name__ == "__main__":
