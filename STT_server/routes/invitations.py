@@ -98,14 +98,20 @@ async def invite(body: InviteRequest, auth: dict = Depends(require_auth)):
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with get_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT u.name AS inviter_name, o.name AS organization_name FROM users u JOIN organizations o ON o.id = %s WHERE u.id = %s", (access.organization_id, auth["user_id"]))
+            invitation_context = cur.fetchone()
+            if not invitation_context:
+                raise HTTPException(403, "Inviting account or organization was not found")
             cur.execute("SELECT 1 FROM users WHERE lower(email) = %s", (email,))
             if cur.fetchone():
                 raise HTTPException(409, "Email is already registered")
             cur.execute("INSERT INTO organization_invitations (id, token_hash, email, name, company_name, organization_id, role, invited_by, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW() + INTERVAL '24 hours')", (invite_id, token_hash, email, name, None if internal else company, access.organization_id if internal else None, body.role if internal else "owner", auth["user_id"]))
     try:
         await send_invitation_email(api_key=key, sender=sender, recipient=email, name=name,
-            link=f"{origin}/accept-invitation#token={token}", internal=internal, invitation_id=invite_id)
-    except (httpx.HTTPError, ValueError):
+            link=f"{origin}/accept-invitation#token={token}", internal=internal, invitation_id=invite_id,
+            role=body.role if internal else "owner", organization_name=invitation_context["organization_name"] if internal else company,
+            inviter_name=invitation_context["inviter_name"])
+    except (httpx.HTTPError, ValueError, OSError):
         # If delivery is uncertain, invalidate the link rather than return a
         # failure while leaving an undisclosed usable credential behind.
         with get_conn() as conn:

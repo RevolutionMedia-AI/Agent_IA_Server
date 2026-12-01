@@ -183,6 +183,8 @@ async def test_invitation_endpoints_and_organization_scope(invitation_db, monkey
         headers = {"Authorization": "Bearer admin-token"}
         response = await client.post('/team/invitations', headers=headers, json={"name": "Member", "email": "member@RevolutionMedia.ai", "role": "operator"})
         assert response.status_code == 201, response.text
+        assert sent[-1]["role"] == "operator" and sent[-1]["organization_name"] == "Revolution"
+        assert sent[-1]["inviter_name"] == "Admin"
         token = parse_qs(urlsplit(sent[-1]['link']).fragment)['token'][0]
         response = await client.post('/auth/invitations/accept', json={"token": token, "password": "long-password-123"})
         assert response.status_code == 200, response.text
@@ -194,6 +196,7 @@ async def test_invitation_endpoints_and_organization_scope(invitation_db, monkey
         assert response.status_code == 403
         response = await client.post('/team/invitations', headers=headers, json={"name": "Customer", "email": "client@example.com", "company_name": "Client"})
         assert response.status_code == 201, response.text
+        assert sent[-1]["role"] == "owner" and sent[-1]["organization_name"] == "Client"
         token = parse_qs(urlsplit(sent[-1]['link']).fragment)['token'][0]
         response = await client.post('/auth/invitations/accept', json={"token": token, "password": "long-password-123"})
         client_user = response.json()['user']['id']
