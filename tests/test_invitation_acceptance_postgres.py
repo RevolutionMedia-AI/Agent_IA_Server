@@ -107,6 +107,29 @@ def test_legacy_accounts_remain_separate_after_reapplying_migration(invitation_d
             assert rows[0]["organization_id"] != rows[1]["organization_id"]
 
 
+def test_bootstrap_owner_can_invite_only_when_allowlist_is_unset(invitation_db, monkeypatch):
+    from STT_server.routes import invitations
+    from STT_server.services.organization_access import OrganizationAccess
+
+    monkeypatch.setattr(invitations, "get_conn", invitation_db)
+    monkeypatch.setattr(invitations, "_ADMIN_USER_IDS", frozenset())
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    with invitation_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO users VALUES ('user-admin-001', 'Admin', 'bootstrap@revolutionmedia.ai', 'x', 'admin')")
+    auth = {"user_id": "user-admin-001", "email": "bootstrap@revolutionmedia.ai"}
+    owner = OrganizationAccess("user-admin-001", "org", "user-admin-001", "owner")
+    assert invitations._can_invite(auth, owner)
+    assert not invitations._can_invite(auth, OrganizationAccess("user-admin-001", "org", "user-admin-001", "operator"))
+    monkeypatch.setenv("ADMIN_USER_IDS", "")
+    assert not invitations._can_invite(auth, owner)
+    monkeypatch.delenv("ADMIN_USER_IDS")
+    with invitation_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET role = 'user' WHERE id = 'user-admin-001'")
+    assert not invitations._can_invite(auth, owner)
+
+
 @pytest.mark.asyncio
 async def test_invitation_endpoints_and_organization_scope(invitation_db, monkeypatch):
     from urllib.parse import parse_qs, urlsplit

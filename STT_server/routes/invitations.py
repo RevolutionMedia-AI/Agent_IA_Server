@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from STT_server.db import get_conn, is_postgres
-from STT_server.routes.api import _ADMIN_USER_IDS, require_admin, require_auth
+from STT_server.routes.api import _ADMIN_USER_IDS, require_auth
 from STT_server.services.organization_access import OrganizationAccessError, resolve_organization_access
 from STT_server.services.invitation_acceptance import InvalidInvitation, accept_invitation
 from STT_server.services.invitation_email import is_internal_email, send_invitation_email
@@ -34,6 +34,23 @@ class AcceptRequest(BaseModel):
     password: str = Field(min_length=12, max_length=256)
 
 
+def _can_invite(auth: dict, access) -> bool:
+    """Use configured admins or, when unset, the provisioned bootstrap admin."""
+    if access.role != "owner" or not is_internal_email(auth.get("email", "")):
+        return False
+    if auth["user_id"] in _ADMIN_USER_IDS:
+        return True
+    # Registration never chooses this fixed id. Require the stored admin role
+    # as well; an explicitly configured (even empty) allowlist remains final.
+    if "ADMIN_USER_IDS" in os.environ or auth["user_id"] != "user-admin-001":
+        return False
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT role, email FROM users WHERE id = %s", (auth["user_id"],))
+            user = cur.fetchone()
+    return bool(user and user["role"] == "admin" and is_internal_email(user["email"]))
+
+
 @team_router.get("")
 def list_team(auth: dict = Depends(require_auth)):
     if not is_postgres():
@@ -46,16 +63,19 @@ def list_team(auth: dict = Depends(require_auth)):
         with conn.cursor() as cur:
             cur.execute("SELECT u.name, u.email, m.role FROM organization_memberships m JOIN users u ON u.id = m.user_id WHERE m.organization_id = %s ORDER BY m.created_at, u.id", (access.organization_id,))
             members = [dict(row) for row in cur.fetchall()]
-    return {"members": members, "can_invite": access.role == "owner" and auth["user_id"] in _ADMIN_USER_IDS and is_internal_email(auth.get("email", ""))}
+    return {"members": members, "can_invite": _can_invite(auth, access)}
 
 
 @team_router.post("/invitations", status_code=201)
 async def invite(body: InviteRequest, auth: dict = Depends(require_auth)):
     if not is_postgres():
         raise HTTPException(503, "Invitations require PostgreSQL")
-    # Public registration does not verify email ownership, so an internal
-    # email string alone cannot grant permission to invite other accounts.
-    require_admin(auth)
+    try:
+        access = resolve_organization_access(auth["user_id"])
+    except OrganizationAccessError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not _can_invite(auth, access):
+        raise HTTPException(403, "This account is not authorized to invite users")
     name, email = body.name.strip(), body.email.strip().lower()
     company = body.company_name.strip()
     internal = is_internal_email(email)
@@ -78,15 +98,10 @@ async def invite(body: InviteRequest, auth: dict = Depends(require_auth)):
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with get_conn() as conn:
         with conn.cursor() as cur:
-            # Invitations may only be issued by an internal organization owner.
-            cur.execute("SELECT m.organization_id FROM organization_memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = %s AND m.role = 'owner' AND lower(split_part(u.email, '@', 2)) = 'revolutionmedia.ai'", (auth["user_id"],))
-            memberships = cur.fetchall()
-            if len(memberships) != 1:
-                raise HTTPException(403, "An internal organization owner is required")
             cur.execute("SELECT 1 FROM users WHERE lower(email) = %s", (email,))
             if cur.fetchone():
                 raise HTTPException(409, "Email is already registered")
-            cur.execute("INSERT INTO organization_invitations (id, token_hash, email, name, company_name, organization_id, role, invited_by, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW() + INTERVAL '24 hours')", (invite_id, token_hash, email, name, None if internal else company, memberships[0]["organization_id"] if internal else None, body.role if internal else "owner", auth["user_id"]))
+            cur.execute("INSERT INTO organization_invitations (id, token_hash, email, name, company_name, organization_id, role, invited_by, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW() + INTERVAL '24 hours')", (invite_id, token_hash, email, name, None if internal else company, access.organization_id if internal else None, body.role if internal else "owner", auth["user_id"]))
     try:
         await send_invitation_email(api_key=key, sender=sender, recipient=email, name=name,
             link=f"{origin}/accept-invitation#token={token}", internal=internal, invitation_id=invite_id)

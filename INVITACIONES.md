@@ -8,7 +8,7 @@ Las invitaciones requieren PostgreSQL y las migraciones `034` y `035`. El arranq
 - `FRONTEND_ORIGIN`: origen HTTPS público del frontend, por ejemplo `https://app.example.com`, sin ruta.
 - `RESEND_API_KEY`: clave privada de Resend.
 - `RESEND_FROM`: remitente autorizado en Resend, por ejemplo `VoiceMedia <invitaciones@example.com>`.
-- `ADMIN_USER_IDS`: identificadores de usuarios autorizados a crear invitaciones, separados por comas. Para invitar, el usuario debe ser además propietario de una organización y tener correo `@revolutionmedia.ai`.
+- `ADMIN_USER_IDS`: lista opcional de identificadores autorizados a crear invitaciones, separados por comas. Si no está definida, se autoriza al administrador inicial `user-admin-001` únicamente cuando conserva el rol `admin` en la base de datos. Una lista definida, incluso vacía, reemplaza ese valor predeterminado. Cada invitador debe ser además Owner de su organización y tener correo `@revolutionmedia.ai`.
 - `CREDENTIAL_ENCRYPTION_KEY`: clave Fernet estable y compartida por las réplicas del backend. Además de cifrar credenciales, autentica el contexto de las llamadas de voz. Cambiarla invalida los datos cifrados anteriores y los contextos de llamada en curso.
 
 El botón Invite aparece para los usuarios que cumplen esas condiciones. El servidor valida nuevamente los permisos. La invitación dura 24 horas y su token se guarda como hash. La aceptación requiere una acción explícita y una contraseña de al menos 12 caracteres; el token solo se consume si la transacción completa tiene éxito.
@@ -17,7 +17,7 @@ El botón Invite aparece para los usuarios que cumplen esas condiciones. El serv
 
 | Rol | Agentes | Llamadas y telefonía | Integraciones | Invitaciones |
 | --- | --- | --- | --- | --- |
-| Owner | Lectura y cambios | Lectura y cambios | Lectura y cambios | Solo si también está autorizado en `ADMIN_USER_IDS` y pertenece al dominio interno |
+| Owner | Lectura y cambios | Lectura y cambios | Lectura y cambios | Si pertenece al dominio interno y está autorizado en `ADMIN_USER_IDS` o es el administrador inicial predeterminado |
 | Manager | Lectura y cambios | Lectura y cambios | Lectura y cambios | No |
 | QA Lead | Lectura | Lectura | Lectura | No |
 | Operator | Lectura | Lectura | Sin acceso | No |
